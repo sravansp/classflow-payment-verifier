@@ -1,37 +1,35 @@
 /**
- * UPILerify — Response & Event Sanitizers (Phase 3)
- *
- * SECURITY REMEDIATION:
- *  Single, audited implementation that strips sensitive fields from every
- *  response surface (REST list endpoints, activity logs, SSE broadcasts).
- *
- *  Strategy:
- *   - Orders / alerts: WHITELIST — only explicitly-safe fields survive.
- *   - Arbitrary payloads (log details, unknown events): BLOCKLIST — known
- *     sensitive keys are recursively removed, so future fields fail closed
- *     rather than leaking by default.
+ * ClassFlow Payment Verifier — Response & Log Sanitizers
+ * Adapted from UPILerify (MIT License, Copyright (c) 2026 Sri Harsha and UPIlerify Contributors)
  */
 
-import { PaymentOrder, ActivityLog } from '../engine/orderManager';
-import { ParsedUPIAlert } from '../parser/multiBankParser';
+import type { AcademyPaymentConfig, ActivityLog, PaymentOrder } from '../engine/types';
+import type { ParsedUPIAlert } from '../parser/multiBankParser';
+import { maskEmail } from './encryption';
 
-/** Keys that must never appear in any API response or SSE broadcast. */
 const SENSITIVE_KEYS = new Set([
   'customerEmail',
+  'customer_email',
   'webhookUrl',
+  'webhook_url',
+  'webhookSecret',
+  'webhook_secret',
+  'webhookSecretEnc',
+  'webhook_secret_enc',
   'redirectUrl',
-  'metadata',
+  'redirect_url',
   'appPassword',
+  'gmailAppPassword',
+  'gmailAppPasswordEnc',
+  'gmail_app_password_enc',
   'password',
   'secret',
   'rawSnippet',
   'authorization',
+  'keyHash',
+  'key_hash',
 ]);
 
-/**
- * Recursively removes known-sensitive keys from any JSON-able value.
- * Used as a safety net for log details and unrecognized event payloads.
- */
 export function stripSensitiveFields<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((v) => stripSensitiveFields(v)) as unknown as T;
@@ -47,13 +45,10 @@ export function stripSensitiveFields<T>(value: T): T {
   return value;
 }
 
-/**
- * Whitelisted view of a PaymentOrder safe for admin responses.
- * Intentionally excluded: customerEmail, webhookUrl, metadata, merchantUpiId.
- */
 export function sanitizeOrder(order: PaymentOrder) {
   return {
     id: order.id,
+    academyId: order.academyId,
     merchantName: order.merchantName,
     baseAmount: order.baseAmount,
     expectedAmount: order.expectedAmount,
@@ -64,18 +59,58 @@ export function sanitizeOrder(order: PaymentOrder) {
     claimedUtr: order.claimedUtr,
     claimedAt: order.claimedAt,
     verifiedAt: order.verifiedAt,
+    verifiedBy: order.verifiedBy,
     matchedUtr: order.matchedUtr,
     matchedBank: order.matchedBank,
-    matchedSender: order.matchedSender,
     matchTier: order.matchTier,
+    reviewReason: order.reviewReason,
     webhookStatus: order.webhookStatus,
+    metadata: order.metadata,
   };
 }
 
-/**
- * Whitelisted view of a ParsedUPIAlert.
- * Intentionally excluded: sender (phone/name PII) and rawSnippet (raw email body).
- */
+/** Public checkout view — omits internal academyId, metadata, customerEmail, webhookUrl. */
+export function sanitizePublicOrder(order: PaymentOrder) {
+  return {
+    id: order.id,
+    amount: order.baseAmount,
+    expectedAmount: order.expectedAmount,
+    refNote: order.refNote,
+    merchantUpiId: order.merchantUpiId,
+    merchantName: order.merchantName,
+    status: order.status,
+    createdAt: order.createdAt,
+    expiresAt: order.expiresAt,
+    claimedUtr: order.claimedUtr,
+    claimedAt: order.claimedAt,
+    verifiedAt: order.verifiedAt,
+    matchedUtr: order.matchedUtr,
+    matchedBank: order.matchedBank,
+    redirectUrl: order.redirectUrl,
+  };
+}
+
+export function sanitizeAcademyConfig(config: AcademyPaymentConfig) {
+  return {
+    academyId: config.academyId,
+    merchantUpiId: config.merchantUpiId,
+    merchantName: config.merchantName,
+    useMicroOffsetDefault: config.useMicroOffsetDefault,
+    orderTtlMinutes: config.orderTtlMinutes,
+    gmailAddressMasked: maskEmail(config.gmailAddress),
+    hasGmailPassword: Boolean(config.gmailAppPasswordEnc),
+    imapEnabled: config.imapEnabled,
+    webhookUrl: config.webhookUrl ?? null,
+    hasWebhookSecret: Boolean(config.webhookSecretEnc),
+    webhookEnabled: config.webhookEnabled,
+    lastSyncedAt: config.lastSyncedAt ?? null,
+    syncStatus: config.syncStatus,
+    lastSyncError: config.lastSyncError ?? null,
+    isActive: config.isActive,
+    updatedAt: config.updatedAt,
+  };
+}
+
 export function sanitizeAlert(alert: ParsedUPIAlert) {
   return {
     bank: alert.bank,
@@ -88,33 +123,9 @@ export function sanitizeAlert(alert: ParsedUPIAlert) {
   };
 }
 
-/** Sanitized activity log — details are recursively stripped. */
 export function sanitizeActivityLog(log: ActivityLog): ActivityLog {
   return {
     ...log,
     details: log.details ? stripSensitiveFields(log.details) : undefined,
   };
-}
-
-/**
- * Sanitizes an SSE event payload before it is broadcast.
- * Falls back to recursive stripping for unknown event shapes.
- */
-export function sanitizeSsePayload(event: string, data: any): unknown {
-  switch (event) {
-    case 'order_created':
-    case 'payment_claimed':
-    case 'payment_verified': {
-      const sanitized: Record<string, unknown> = { ...data };
-      if (data && typeof data === 'object') {
-        if ('order' in data) sanitized.order = sanitizeOrder(data.order);
-        if ('alert' in data) sanitized.alert = data.alert ? sanitizeAlert(data.alert) : data.alert;
-      }
-      return sanitized;
-    }
-    case 'log':
-      return sanitizeActivityLog(data);
-    default:
-      return stripSensitiveFields(data);
-  }
 }

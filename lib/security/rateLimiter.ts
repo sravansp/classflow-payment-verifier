@@ -1,81 +1,81 @@
 /**
- * UPILerify — Sliding-Window Rate Limiter (Phase 5)
+ * ClassFlow Payment Verifier — Serverless Sliding-Window Rate Limiter
  *
- * SECURITY REMEDIATION:
- *  Per-IP brute-force throttling for sensitive endpoints. In-memory (per
- *  server instance) — sufficient for single-instance deployments; swap for a
- *  shared store (e.g. Redis) when scaling horizontally.
+ * Uses the PostgreSQL `check_rate_limit` RPC so limits hold across ephemeral
+ * Vercel serverless instances. Falls back cleanly to in-memory only if called
+ * in unit tests without Supabase configured.
  */
+
+import { getSupabaseAdmin } from '../supabase/admin';
 
 export interface RateLimitResult {
   allowed: boolean;
-  /** Milliseconds until the oldest request falls out of the window. */
   retryAfterMs?: number;
-  /** Requests remaining in the current window. */
-  remaining: number;
 }
 
 export class RateLimiter {
-  private hits = new Map<string, number[]>();
+  private memoryHits = new Map<string, number[]>();
 
   constructor(
     private maxRequests: number,
-    private windowMs: number
+    private windowSeconds: number
   ) {}
 
   /**
-   * Records a hit for `key` and reports whether it is within the limit.
-   * The sliding window keeps only timestamps inside [now - windowMs, now].
+   * Checks and records a rate-limit hit via Postgres RPC.
    */
-  public check(key: string): RateLimitResult {
+  public async checkAsync(key: string): Promise<RateLimitResult> {
+    if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      return this.checkMemory(key);
+    }
+
+    try {
+      const db = getSupabaseAdmin();
+      const { data, error } = await db.rpc('check_rate_limit', {
+        p_key: key,
+        p_max_requests: this.maxRequests,
+        p_window_seconds: this.windowSeconds,
+      });
+
+      if (error) {
+        console.error('[RateLimiter] RPC error, failing open:', error.message);
+        return { allowed: true };
+      }
+
+      return data
+        ? { allowed: true }
+        : { allowed: false, retryAfterMs: this.windowSeconds * 1000 };
+    } catch (err: any) {
+      console.error('[RateLimiter] Unexpected error, failing open:', err?.message);
+      return { allowed: true };
+    }
+  }
+
+  /** Local in-memory check (used only when Supabase env is absent, e.g. unit tests). */
+  public checkMemory(key: string): RateLimitResult {
     const now = Date.now();
-
-    let timestamps = this.hits.get(key);
-    if (!timestamps) {
-      timestamps = [];
-      this.hits.set(key, timestamps);
-    }
-
-    // Evict entries that slid out of the window
-    while (timestamps.length > 0 && now - timestamps[0] >= this.windowMs) {
-      timestamps.shift();
-    }
+    const windowMs = this.windowSeconds * 1000;
+    const timestamps = (this.memoryHits.get(key) ?? []).filter((t) => now - t < windowMs);
 
     if (timestamps.length >= this.maxRequests) {
-      const retryAfterMs = Math.max(this.windowMs - (now - timestamps[0]), 1000);
-      return { allowed: false, retryAfterMs, remaining: 0 };
+      const retryAfterMs = Math.max(windowMs - (now - timestamps[0]), 1000);
+      this.memoryHits.set(key, timestamps);
+      return { allowed: false, retryAfterMs };
     }
 
     timestamps.push(now);
-
-    // Opportunistic GC so abandoned keys don't grow the map unbounded
-    if (this.hits.size > 10_000) {
-      for (const [k, ts] of this.hits) {
-        if (ts.length === 0 || now - ts[ts.length - 1] >= this.windowMs) {
-          this.hits.delete(k);
-        }
-      }
-    }
-
-    return { allowed: true, remaining: this.maxRequests - timestamps.length };
+    this.memoryHits.set(key, timestamps);
+    return { allowed: true };
   }
 
-  /** Clears all buckets (used by tests). */
   public reset(): void {
-    this.hits.clear();
+    this.memoryHits.clear();
   }
 }
 
-/**
- * Endpoint-specific limiters (per plan):
- *  - /api/orders/create   10 req/min per IP
- *  - /api/verify-utr       5 req/min per IP
- *  - /api/imap/sync        2 req/min per IP (+ test-connection)
- *  - /api/webhooks/test    3 req/min per IP
- */
 export const rateLimiters = {
-  orderCreate: new RateLimiter(10, 60_000),
-  verifyUtr: new RateLimiter(5, 60_000),
-  imapSync: new RateLimiter(2, 60_000),
-  webhookTest: new RateLimiter(3, 60_000),
+  orderCreate: new RateLimiter(30, 60),
+  verifyUtr: new RateLimiter(10, 60),
+  imapTest: new RateLimiter(3, 60),
+  webhookTest: new RateLimiter(5, 60),
 };

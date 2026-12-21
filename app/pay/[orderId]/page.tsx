@@ -3,7 +3,7 @@
 import React, { useEffect, useState, use } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Clock, ShieldCheck, ArrowLeft } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { BrandMarkSvg, BrandBackground } from '@/lib/brand';
 import { buildUpiIntentUri } from '@/lib/payments/upiIntent';
@@ -17,7 +17,13 @@ interface OrderState {
   refNote: string;
   merchantUpiId: string;
   merchantName: string;
-  status: 'PENDING' | 'CLAIMED' | 'VERIFIED' | 'EXPIRED';
+  status:
+    | 'PENDING'
+    | 'PENDING_CONFIRMATION'
+    | 'VERIFIED'
+    | 'NEEDS_REVIEW'
+    | 'REJECTED'
+    | 'EXPIRED';
   claimedUtr?: string;
   claimedAt?: number;
   matchedUtr?: string;
@@ -28,6 +34,8 @@ export default function CheckoutPage({ params }: { params: Promise<{ orderId: st
   const resolvedParams = use(params);
   const orderId = resolvedParams.orderId;
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const token = searchParams.get('token');
 
   const [order, setOrder] = useState<OrderState | null>(null);
   const [loading, setLoading] = useState(true);
@@ -35,7 +43,8 @@ export default function CheckoutPage({ params }: { params: Promise<{ orderId: st
 
   const fetchOrder = React.useCallback(async () => {
     try {
-      const res = await fetch(`/api/orders/${orderId}/status`);
+      const query = token ? `?token=${encodeURIComponent(token)}` : '';
+      const res = await fetch(`/api/orders/${orderId}/status${query}`);
       const data = await res.json();
       if (data.success) {
         setError(null);
@@ -50,7 +59,7 @@ export default function CheckoutPage({ params }: { params: Promise<{ orderId: st
       setLoading(false);
     }
     return null;
-  }, [orderId]);
+  }, [orderId, token]);
 
   // Stop polling as soon as a terminal state is received.
   useEffect(() => {
@@ -59,12 +68,21 @@ export default function CheckoutPage({ params }: { params: Promise<{ orderId: st
     const poll = async () => {
       const latest = await fetchOrder();
       if (disposed) return;
-      if (latest?.status === 'VERIFIED' || latest?.status === 'EXPIRED') {
-        const status = latest.status === 'VERIFIED' ? 'success' : 'expired';
+      if (
+        latest?.status === 'VERIFIED' ||
+        latest?.status === 'EXPIRED' ||
+        latest?.status === 'REJECTED'
+      ) {
+        const status =
+          latest.status === 'VERIFIED'
+            ? 'success'
+            : latest.status === 'REJECTED'
+              ? 'failed'
+              : 'expired';
         router.replace(`/pay/${encodeURIComponent(orderId)}/${status}`);
         return;
       }
-      timer = setTimeout(poll, 2500);
+      timer = setTimeout(poll, 3000);
     };
     poll();
     return () => {
@@ -73,7 +91,12 @@ export default function CheckoutPage({ params }: { params: Promise<{ orderId: st
     };
   }, [fetchOrder, orderId, router]);
 
-  if (loading || order?.status === 'VERIFIED' || order?.status === 'EXPIRED') {
+  if (
+    loading ||
+    order?.status === 'VERIFIED' ||
+    order?.status === 'EXPIRED' ||
+    order?.status === 'REJECTED'
+  ) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
         <div className="w-8 h-8 rounded-full border-2 border-[#0066FF] border-t-transparent animate-spin" />
@@ -154,26 +177,29 @@ export default function CheckoutPage({ params }: { params: Promise<{ orderId: st
             <p className="text-xs text-slate-500">Scan QR Code or Tap Button to Pay with Any UPI App</p>
           </div>
 
-          {order.status === 'CLAIMED' ? (
-            /* Claimed State — UTR received, awaiting real bank confirmation */
+          {order.status === 'PENDING_CONFIRMATION' || order.status === 'NEEDS_REVIEW' ? (
+            /* Pending Confirmation — UTR received, awaiting bank alert or admin confirmation */
             <div className="space-y-6">
               <div className="p-6 rounded-2xl bg-sky-50 border border-sky-200 text-center space-y-3">
                 <div className="w-12 h-12 rounded-full bg-sky-500 text-white flex items-center justify-center mx-auto shadow-lg shadow-sky-500/20">
                   <Clock className="w-7 h-7 animate-spin [animation-duration:3s]" />
                 </div>
-                <h2 className="text-lg font-bold text-sky-900">UTR Received — Awaiting Bank Confirmation</h2>
+                <h2 className="text-lg font-bold text-sky-900">
+                  {order.status === 'NEEDS_REVIEW'
+                    ? 'Payment Under Admin Review'
+                    : 'Pending Admin / Bank Confirmation'}
+                </h2>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   Your UTR{' '}
                   <span className="font-mono font-bold text-[#0A0F1D]">{order.claimedUtr || '—'}</span>{' '}
-                  has been recorded. We are matching it against the live bank alert feed and will confirm
-                  automatically — usually within seconds.
+                  has been recorded. Fee status stays pending until the bank credit is independently
+                  confirmed or approved by the academy admin.
                 </p>
                 <p className="text-[11px] text-sky-700 font-medium">
-                  No action needed. This page updates by itself.
+                  No action needed. This page updates automatically.
                 </p>
               </div>
 
-              {/* Keep the pay controls visible in case the payment hasn't actually gone through */}
               <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 shadow-inner flex items-center justify-center mx-auto max-w-[220px] opacity-60">
                 <QRCodeSVG value={upiIntentUri} size={185} level="M" />
               </div>
@@ -201,7 +227,7 @@ export default function CheckoutPage({ params }: { params: Promise<{ orderId: st
               </div>
 
               {/* Fallback UTR Submission Form */}
-              <UtrClaimForm orderId={order.id} onClaimed={fetchOrder} />
+              <UtrClaimForm orderId={order.id} token={token} onClaimed={fetchOrder} />
             </div>
           )}
 

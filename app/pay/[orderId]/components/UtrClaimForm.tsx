@@ -5,10 +5,11 @@ import { HelpCircle, ChevronDown, Check, Loader2, AlertCircle } from 'lucide-rea
 
 interface UtrClaimFormProps {
   orderId: string;
+  token?: string | null;
   onClaimed?: () => void;
 }
 
-export function UtrClaimForm({ orderId, onClaimed }: UtrClaimFormProps) {
+export function UtrClaimForm({ orderId, token, onClaimed }: UtrClaimFormProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [utr, setUtr] = useState('');
   const [loading, setLoading] = useState(false);
@@ -27,7 +28,8 @@ export function UtrClaimForm({ orderId, onClaimed }: UtrClaimFormProps) {
 
     setLoading(true);
     try {
-      const res = await fetch(`/api/orders/${orderId}/claim-utr`, {
+      const query = token ? `?token=${encodeURIComponent(token)}` : '';
+      const res = await fetch(`/api/orders/${orderId}/claim-utr${query}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ utr: clean }),
@@ -55,7 +57,7 @@ export function UtrClaimForm({ orderId, onClaimed }: UtrClaimFormProps) {
           <span>UTR Submitted</span>
         </div>
         <p className="text-[11px] text-sky-700">
-          Your reference <span className="font-mono font-bold">{utr}</span> is recorded. Confirming automatically once your bank alert arrives.
+          Your reference <span className="font-mono font-bold">{utr}</span> is recorded and pending bank or academy admin confirmation.
         </p>
       </div>
     );

@@ -1,35 +1,46 @@
-import { NextResponse } from 'next/server';
-import { orderManager } from '@/lib/engine/orderManager';
-import { sanitizeOrder, sanitizeActivityLog } from '@/lib/security/sanitize';
+import { NextRequest, NextResponse } from 'next/server';
+import { createOrderManager } from '@/lib/engine/orderManager';
+import { authenticateAcademyRequest } from '@/lib/security/auth';
+import { sanitizeActivityLog, sanitizeOrder } from '@/lib/security/sanitize';
 
-export async function GET() {
+export const dynamic = 'force-dynamic';
+
+export async function GET(req: NextRequest) {
+  const auth = await authenticateAcademyRequest(req, { requiredScope: 'orders:read' });
+  if (!auth.ok) {
+    return NextResponse.json({ success: false, error: auth.error }, { status: auth.status });
+  }
+
   try {
-    const orders = await orderManager.getAllOrders();
-    const logs = await orderManager.getLogs();
+    const orderManager = createOrderManager();
+    const orders = await orderManager.getOrdersByAcademy(auth.value.academyId, 100);
+    const logs = await orderManager.getLogs(auth.value.academyId, 50);
 
     const verifiedCount = orders.filter((o) => o.status === 'VERIFIED').length;
-    const claimedCount = orders.filter((o) => o.status === 'CLAIMED').length;
+    const pendingConfirmationCount = orders.filter(
+      (o) => o.status === 'PENDING_CONFIRMATION'
+    ).length;
+    const needsReviewCount = orders.filter((o) => o.status === 'NEEDS_REVIEW').length;
     const totalVolume = orders
       .filter((o) => o.status === 'VERIFIED')
-      .reduce((sum, o) => sum + (o.expectedAmount || o.baseAmount), 0);
+      .reduce((sum, o) => sum + o.expectedAmount, 0);
 
-    // SECURITY (Phase 3): respond with sanitized order views — customerEmail,
-    // webhookUrl, metadata and merchantUpiId never leave the server. Log
-    // details are recursively stripped as a safety net.
     return NextResponse.json({
       success: true,
+      academyId: auth.value.academyId,
       metrics: {
         totalOrders: orders.length,
         verifiedOrders: verifiedCount,
-        claimedOrders: claimedCount,
+        pendingConfirmationOrders: pendingConfirmationCount,
+        needsReviewOrders: needsReviewCount,
         pendingOrders: orders.filter((o) => o.status === 'PENDING').length,
-        totalVolume: parseFloat(totalVolume.toFixed(2)),
+        totalVolume: Number(totalVolume.toFixed(2)),
         successRate: orders.length > 0 ? Math.round((verifiedCount / orders.length) * 100) : 0,
       },
       orders: orders.map(sanitizeOrder),
-      logs: logs.slice(0, 50).map(sanitizeActivityLog),
+      logs: logs.map(sanitizeActivityLog),
     });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: err?.message }, { status: 500 });
   }
 }

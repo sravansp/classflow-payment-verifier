@@ -1,10 +1,10 @@
 {
-  "name": "upilerify",
+  "name": "classflow-payment-verifier",
   "version": "1.0.0",
-  "description": "Open-Source Zero-Fee UPI Payment Verification Engine & Next.js Starter",
+  "description": "Multi-tenant UPI payment verification service for ClassFlow (based on UPILerify, MIT License)",
   "main": "index.js",
   "license": "MIT",
-  "author": "Sri Harsha (https://github.com/harshavarma02)",
+  "author": "Sri Harsha (https://github.com/harshavarma02) — Customized for ClassFlow",
   "repository": {
     "type": "git",
     "url": "https://github.com/harshavarma02/upilerify.git"
@@ -40,7 +40,7 @@
     "lint": "next lint"
   },
   "dependencies": {
-    "better-sqlite3": "^12.4.1",
+    "@supabase/supabase-js": "^2.49.1",
     "clsx": "^2.1.1",
     "imapflow": "^1.0.174",
     "lucide-react": "^1.33.0",
@@ -50,11 +50,11 @@
     "qrcode.react": "^4.2.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "tailwind-merge": "^3.6.0"
+    "tailwind-merge": "^3.6.0",
+    "zod": "^3.24.2"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.3",
-    "@types/better-sqlite3": "^9.6.0",
     "@types/mailparser": "^3.4.4",
     "@types/node": "^26.2.0",
     "@types/react": "^19.2.18",

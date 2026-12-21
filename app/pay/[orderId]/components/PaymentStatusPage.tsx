@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { CheckCircle2, CircleX, Clock, Ban, ShieldCheck } from 'lucide-react';
 import { BrandBackground, BrandMarkSvg } from '@/lib/brand';
-import { orderManager } from '@/lib/engine/orderManager';
+import { createOrderManager } from '@/lib/engine/orderManager';
 import { SuccessRedirect } from './SuccessRedirect';
 
 const statuses = {
@@ -35,13 +35,14 @@ const statuses = {
 export type PaymentStatus = keyof typeof statuses;
 
 export async function PaymentStatusPage({ orderId, status }: { orderId: string; status: PaymentStatus }) {
-  const order = await orderManager.getOrder(orderId);
+  const order = await createOrderManager().getOrderById(orderId);
   if (!order) notFound();
   const checkoutUrl = `/pay/${encodeURIComponent(order.id)}`;
 
   // A URL alone must never be treated as proof of a successful payment.
   if (order.status === 'VERIFIED' && status !== 'success') redirect(`${checkoutUrl}/success`);
   if (order.status === 'EXPIRED' && status !== 'expired') redirect(`${checkoutUrl}/expired`);
+  if (order.status === 'REJECTED' && status !== 'failed') redirect(`${checkoutUrl}/failed`);
   if (status === 'success' && order.status !== 'VERIFIED') redirect(checkoutUrl);
   if (status === 'expired' && order.status !== 'EXPIRED') redirect(checkoutUrl);
 

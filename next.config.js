@@ -1,7 +1,7 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  serverExternalPackages: ['imapflow', 'mailparser', 'better-sqlite3'],
+  serverExternalPackages: ['imapflow', 'mailparser'],
   ...(process.env.ALLOWED_DEV_ORIGINS
     ? { allowedDevOrigins: process.env.ALLOWED_DEV_ORIGINS.split(',') }
     : {}),

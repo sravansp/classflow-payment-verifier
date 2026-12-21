@@ -1,12 +1,6 @@
 /**
- * UPILerify — Startup Environment Validator
- *
- * SECURITY REMEDIATION (Phase 1 of the hardening plan):
- *  Fails fast at server boot when critical secrets are missing or insecure.
- *  This closes the "hardcoded secret fallback" class of vulnerabilities
- *  (e.g. webhook signatures signed with a publicly-known default key).
- *
- * Called from instrumentation.ts (register()) at Node.js server startup.
+ * ClassFlow Payment Verifier — Runtime Environment Validator
+ * Adapted from UPILerify (MIT License, Copyright (c) 2026 Sri Harsha and UPIlerify Contributors)
  */
 
 export interface EnvValidationResult {
@@ -15,98 +9,86 @@ export interface EnvValidationResult {
   warnings: string[];
 }
 
-/** Known placeholder / leaked example values that must never be used as secrets. */
+const MIN_SECRET_LENGTH = 32;
+
 const KNOWN_INSECURE_SECRETS = new Set([
-  'upilerify_secret_key', // previous hardcoded fallback in webhookDispatcher
-  'whsec_your_custom_secret_key_here', // example value from .env.example
+  'upilerify_secret_key',
+  'whsec_your_custom_secret_key_here',
   'whsec_your_custom_secret_key',
 ]);
 
-const PLACEHOLDER_UPI_IDS = new Set(['merchant@upi', 'yourname@upi', 'test@upi']);
-
-/** Minimum recommended entropy length (openssl rand -hex 32 produces 64 chars). */
-const MIN_SECRET_LENGTH = 32;
-
-/**
- * Pure check — returns a structured report without throwing.
- * Useful for tests and diagnostics.
- */
 export function checkEnvironment(): EnvValidationResult {
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  // --- UPILERIFY_API_KEY (required) ---
-  const apiKey = process.env.UPILERIFY_API_KEY;
-  if (!apiKey || !apiKey.trim()) {
-    errors.push(
-      'UPILERIFY_API_KEY is not set. All protected API endpoints will refuse to serve. ' +
-        'Generate one with: openssl rand -hex 32'
-    );
-  } else if (apiKey.length < MIN_SECRET_LENGTH) {
-    warnings.push(
-      `UPILERIFY_API_KEY is shorter than ${MIN_SECRET_LENGTH} characters. ` +
-        'Use a high-entropy key: openssl rand -hex 32'
-    );
+  if (!process.env.SUPABASE_URL?.trim()) {
+    errors.push('SUPABASE_URL is not set.');
+  }
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()) {
+    errors.push('SUPABASE_SERVICE_ROLE_KEY is not set (server-only).');
+  }
+  if (!process.env.SUPABASE_ANON_KEY?.trim()) {
+    warnings.push('SUPABASE_ANON_KEY is not set. Supabase JWT admin auth will be unavailable.');
   }
 
-  // --- WEBHOOK_SECRET (required, no default fallback) ---
-  const webhookSecret = process.env.WEBHOOK_SECRET;
-  if (!webhookSecret || !webhookSecret.trim()) {
+  const encKey = process.env.CREDENTIAL_ENCRYPTION_KEY?.trim();
+  if (!encKey) {
     errors.push(
-      'WEBHOOK_SECRET is not set. Webhooks cannot be signed without it (no default fallback is permitted). ' +
-        'Generate one with: openssl rand -hex 32'
+      'CREDENTIAL_ENCRYPTION_KEY is not set. Generate with: openssl rand -hex 32'
     );
-  } else if (KNOWN_INSECURE_SECRETS.has(webhookSecret)) {
-    errors.push(
-      'WEBHOOK_SECRET is set to a publicly-known example/default value. ' +
-        'This would allow anyone to forge webhook signatures. ' +
-        'Generate a real secret with: openssl rand -hex 32'
-    );
-  } else if (webhookSecret.length < MIN_SECRET_LENGTH) {
-    warnings.push(
-      `WEBHOOK_SECRET is shorter than ${MIN_SECRET_LENGTH} characters. ` +
-        'Use a high-entropy secret: openssl rand -hex 32'
-    );
+  } else if (!/^[0-9a-fA-F]{64}$/.test(encKey) && Buffer.from(encKey, 'base64').length !== 32) {
+    errors.push('CREDENTIAL_ENCRYPTION_KEY must be a 32-byte hex (64 chars) or base64 key.');
   }
 
-  // --- DEFAULT_UPI_ID (warn if still placeholder) ---
-  const upiId = process.env.DEFAULT_UPI_ID;
-  if (!upiId || !upiId.trim()) {
-    warnings.push(
-      'DEFAULT_UPI_ID is not set. Orders will fall back to "merchant@upi" and payments would settle to a non-existent VPA.'
-    );
-  } else if (PLACEHOLDER_UPI_IDS.has(upiId)) {
-    warnings.push(
-      `DEFAULT_UPI_ID ("${upiId}") is still a placeholder value. Set it to your real UPI ID before accepting payments.`
-    );
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  if (!cronSecret) {
+    errors.push('CRON_SECRET is not set. Scheduled sync endpoint will reject requests.');
+  } else if (cronSecret.length < MIN_SECRET_LENGTH) {
+    warnings.push(`CRON_SECRET is shorter than ${MIN_SECRET_LENGTH} characters.`);
+  }
+
+  const platformKey = process.env.PLATFORM_ADMIN_KEY?.trim();
+  if (!platformKey) {
+    errors.push('PLATFORM_ADMIN_KEY is not set. Academy onboarding endpoints will refuse requests.');
+  } else if (platformKey.length < MIN_SECRET_LENGTH) {
+    warnings.push(`PLATFORM_ADMIN_KEY is shorter than ${MIN_SECRET_LENGTH} characters.`);
+  }
+
+  const webhookSecret = process.env.WEBHOOK_SECRET?.trim();
+  if (webhookSecret && KNOWN_INSECURE_SECRETS.has(webhookSecret)) {
+    errors.push('WEBHOOK_SECRET is set to a known insecure example value.');
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    if (process.env.ALLOW_PRIVATE_WEBHOOK_TARGETS === 'true') {
+      warnings.push('ALLOW_PRIVATE_WEBHOOK_TARGETS=true should NEVER be enabled in production.');
+    }
+    if (process.env.ALLOW_UNAUTHENTICATED_EMAILS === 'true') {
+      warnings.push('ALLOW_UNAUTHENTICATED_EMAILS=true should NEVER be enabled in production.');
+    }
   }
 
   return { valid: errors.length === 0, errors, warnings };
 }
 
-/**
- * Validates the environment and THROWS on any error, aborting server startup.
- * Warnings are printed but do not block startup.
- */
 export function validateEnvironment(): void {
   const result = checkEnvironment();
 
   for (const warning of result.warnings) {
-    console.warn(`[UPILerify][ENV WARNING] ${warning}`);
+    console.warn(`[ClassFlowVerifier][ENV WARNING] ${warning}`);
   }
 
   if (!result.valid) {
     const details = result.errors.map((e) => `  - ${e}`).join('\n');
-    const message =
-      `[UPILerify] Refusing to start: required security environment variables are missing or insecure.\n` +
-      `${details}\n` +
-      `Copy .env.example to .env.local and fill in every value under "SECURITY (REQUIRED)".`;
-
-    console.error(message);
-    throw new Error(
-      'UPILerify environment validation failed. See server logs for details.'
+    console.error(
+      `[ClassFlowVerifier] Environment validation errors:\n${details}\n` +
+        'Copy .env.example to .env.local and fill in required secrets.'
     );
+    // Do not hard-throw during Vercel build phase where runtime secrets may not be injected yet.
+    if (process.env.NODE_ENV === 'production' && process.env.NEXT_PHASE !== 'phase-production-build') {
+      throw new Error('ClassFlow Payment Verifier environment validation failed.');
+    }
+  } else {
+    console.log('[ClassFlowVerifier] Environment validation passed.');
   }
-
-  console.log('[UPILerify] Environment validation passed.');
 }

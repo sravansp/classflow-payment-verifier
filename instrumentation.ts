@@ -1,18 +1,13 @@
 /**
- * UPILerify — Server instrumentation hook.
+ * ClassFlow Payment Verifier — Server Instrumentation Hook
+ * Adapted from UPILerify (MIT License, Copyright (c) 2026 Sri Harsha and UPIlerify Contributors)
  *
- * Runs once when the Node.js server boots (next dev / next start).
- * Phase 1 security remediation: fail fast if required secrets are missing.
+ * Vercel Serverless Compliant: no background polling daemon is started here.
+ * Scheduled IMAP sync runs via /api/cron/sync-payments.
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME === 'nodejs') {
     const { validateEnvironment } = await import('./lib/security/envValidator');
     validateEnvironment();
-
-    // Only start background polling daemon when serving, never during build
-    if (process.env.NEXT_PHASE !== 'phase-production-build') {
-      const { pollingDaemon } = await import('./lib/imap/pollingDaemon');
-      pollingDaemon.start();
-    }
   }
 }

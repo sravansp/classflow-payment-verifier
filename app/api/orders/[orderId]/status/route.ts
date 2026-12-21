@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { orderManager } from '@/lib/engine/orderManager';
+import { createOrderManager } from '@/lib/engine/orderManager';
+import { verifyCheckoutToken } from '@/lib/security/auth';
+import { sanitizePublicOrder } from '@/lib/security/sanitize';
+
+export const dynamic = 'force-dynamic';
 
 export async function GET(
   req: NextRequest,
@@ -7,35 +11,23 @@ export async function GET(
 ) {
   try {
     const { orderId } = await params;
-    const order = await orderManager.getOrder(orderId);
+    const token = req.nextUrl.searchParams.get('token');
+    if (!verifyCheckoutToken(orderId, token)) {
+      return NextResponse.json({ success: false, error: 'Invalid checkout token.' }, { status: 403 });
+    }
 
+    const orderManager = createOrderManager();
+    const order = await orderManager.getOrderById(orderId);
     if (!order) {
-      return NextResponse.json({ success: false, error: 'Order not found' }, { status: 404 });
+      return NextResponse.json({ success: false, error: 'Order not found.' }, { status: 404 });
     }
 
     return NextResponse.json({
       success: true,
       status: order.status,
-      order: {
-        id: order.id,
-        amount: order.baseAmount,
-        expectedAmount: order.expectedAmount,
-        refNote: order.refNote,
-        merchantUpiId: order.merchantUpiId,
-        merchantName: order.merchantName,
-        status: order.status,
-        createdAt: order.createdAt,
-        expiresAt: order.expiresAt,
-        claimedUtr: order.claimedUtr,
-        claimedAt: order.claimedAt,
-        verifiedAt: order.verifiedAt,
-        matchedUtr: order.matchedUtr,
-        matchedBank: order.matchedBank,
-        matchTier: order.matchTier,
-        redirectUrl: order.redirectUrl,
-      },
+      order: sanitizePublicOrder(order),
     });
   } catch (err: any) {
-    return NextResponse.json({ success: false, error: err.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: err?.message }, { status: 500 });
   }
 }

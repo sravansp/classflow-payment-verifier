@@ -1,34 +1,43 @@
 /**
- * UPIlerify Webhook Dispatcher
- * Sends real-time payment verification events to merchant URLs with HMAC-SHA256 signature
+ * ClassFlow Payment Verifier — HMAC-SHA256 Webhook Dispatcher
+ * Adapted from UPILerify (MIT License, Copyright (c) 2026 Sri Harsha and UPIlerify Contributors)
  *
- * SECURITY REMEDIATION (Phase 4):
- *  - NO hardcoded signing secret fallback — refuses to sign if WEBHOOK_SECRET
- *    is not configured (was 'upilerify_secret_key', publicly known).
- *  - SSRF validation of the target URL before every dispatch.
- *  - Redirects are REJECTED (redirect: 'error') — a public URL 302-redirecting
- *    to 169.254.169.254 or an internal host can no longer bypass the validator.
- *  - Response bodies are NEVER returned to callers (no SSRF exfiltration oracle).
+ * Security features:
+ *  - Timestamp-bound HMAC-SHA256: signs `${timestamp}.${rawJsonBody}` so
+ *    captured requests cannot be replayed outside the receiver's tolerance window.
+ *  - Delivery ID & Idempotency-Key headers for safe receiver deduplication.
+ *  - SSRF validation + `redirect: 'error'` + response body discard.
  */
 
 import crypto from 'crypto';
 import { validateWebhookUrl } from '../security/urlValidator';
 
+export type WebhookEventType =
+  | 'payment.pending_confirmation'
+  | 'payment.verified'
+  | 'payment.needs_review'
+  | 'payment.rejected'
+  | 'order.expired'
+  | 'webhook.test';
+
 export interface WebhookPayload {
-  event: 'payment.verified' | 'order.expired' | 'webhook.test';
+  event: WebhookEventType;
+  academyId: string;
   timestamp: number;
   order: {
     id: string;
     amount: number;
+    amountPaise: number;
     expectedAmount: number;
+    expectedAmountPaise: number;
     refNote: string;
-    merchantUpiId: string;
+    status: string;
     utr?: string;
     bank?: string;
-    sender?: string;
+    verifiedBy?: string;
     verifiedAt?: number;
-    status: string;
-    metadata?: Record<string, any>;
+    reviewReason?: string;
+    metadata?: Record<string, unknown>;
   };
 }
 
@@ -38,68 +47,103 @@ export interface WebhookDispatchResult {
   error?: string;
 }
 
+export const WEBHOOK_REPLAY_TOLERANCE_SECONDS = 300;
+
 export class WebhookDispatcher {
   /**
-   * Generates HMAC SHA256 signature for payload verification
+   * Computes HMAC-SHA256 over `${timestamp}.${rawBody}`.
    */
-  public static generateSignature(payload: string, secret: string): string {
-    return crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  public static signPayload(timestamp: number, rawBody: string, secret: string): string {
+    return crypto
+      .createHmac('sha256', secret)
+      .update(`${timestamp}.${rawBody}`, 'utf8')
+      .digest('hex');
   }
 
   /**
-   * Dispatches signed webhook payload to merchant endpoint
+   * Helper for webhook receivers / tests to verify timestamped HMAC signatures.
    */
-  public static async dispatch(
-    webhookUrl: string,
-    payload: WebhookPayload,
-    secret?: string
-  ): Promise<WebhookDispatchResult> {
-    // SECURITY FIX: no default secret — refuse to sign with a known key.
-    const signingSecret = secret || process.env.WEBHOOK_SECRET;
+  public static verifySignature(
+    signatureHeader: string,
+    rawBody: string,
+    secret: string,
+    toleranceSeconds = WEBHOOK_REPLAY_TOLERANCE_SECONDS
+  ): boolean {
+    const parts = Object.fromEntries(
+      signatureHeader.split(',').map((kv) => {
+        const [k, v] = kv.trim().split('=');
+        return [k, v];
+      })
+    );
+
+    const timestamp = Number(parts.t);
+    const providedHex = parts.v1;
+    if (!Number.isFinite(timestamp) || !providedHex) return false;
+
+    const ageSeconds = Math.abs(Date.now() - timestamp) / 1000;
+    if (ageSeconds > toleranceSeconds) return false;
+
+    const expectedHex = this.signPayload(timestamp, rawBody, secret);
+    const a = Buffer.from(providedHex, 'hex');
+    const b = Buffer.from(expectedHex, 'hex');
+    if (a.length !== b.length) return false;
+
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  public static async dispatch(options: {
+    webhookUrl: string;
+    payload: WebhookPayload;
+    secret?: string;
+    deliveryId?: string;
+    idempotencyKey?: string;
+  }): Promise<WebhookDispatchResult> {
+    const signingSecret = options.secret || process.env.WEBHOOK_SECRET;
     if (!signingSecret) {
-      return { success: false, error: 'WEBHOOK_SECRET is not configured. Cannot sign webhook.' };
+      return { success: false, error: 'Webhook signing secret is not configured.' };
     }
 
-    if (!webhookUrl || !webhookUrl.startsWith('http')) {
-      return { success: false, error: 'Invalid webhook URL' };
-    }
-
-    // SECURITY FIX: SSRF validation before any outbound request.
-    const urlCheck = await validateWebhookUrl(webhookUrl);
+    const urlCheck = await validateWebhookUrl(options.webhookUrl);
     if (!urlCheck.valid) {
       return { success: false, error: urlCheck.error };
     }
 
-    const jsonString = JSON.stringify(payload);
-    const signature = this.generateSignature(jsonString, signingSecret);
+    const timestamp = Date.now();
+    const deliveryId = options.deliveryId ?? crypto.randomUUID();
+    const idempotencyKey =
+      options.idempotencyKey ?? `${options.payload.order.id}:${options.payload.event}`;
+    const rawBody = JSON.stringify(options.payload);
+    const signature = this.signPayload(timestamp, rawBody, signingSecret);
 
     try {
-      const response = await fetch(webhookUrl, {
+      const response = await fetch(options.webhookUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'User-Agent': 'Upilerify-Webhook-Daemon/1.0',
-          'X-Upilerify-Signature': signature,
-          'X-Upilerify-Event': payload.event,
+          'User-Agent': 'ClassFlow-Payment-Verifier/1.0',
+          'X-ClassFlow-Signature': `t=${timestamp},v1=${signature}`,
+          'X-ClassFlow-Timestamp': String(timestamp),
+          'X-ClassFlow-Event': options.payload.event,
+          'X-ClassFlow-Delivery-Id': deliveryId,
+          'X-ClassFlow-Idempotency-Key': idempotencyKey,
         },
-        body: jsonString,
-        redirect: 'error', // SECURITY FIX: never follow redirects (SSRF bypass vector)
-        signal: AbortSignal.timeout(5000), // 5 second timeout
+        body: rawBody,
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
       });
 
-      // SECURITY FIX: consume the body but never expose it — response content
-      // could be internal service output (SSRF exfiltration oracle).
+      // Discard response body to prevent SSRF exfiltration oracle
       await response.text().catch(() => '');
 
       return {
         success: response.ok,
         statusCode: response.status,
+        ...(response.ok ? {} : { error: `HTTP ${response.status}` }),
       };
     } catch (err: any) {
-      console.error('[WebhookDispatcher] Delivery failed:', err.message);
       return {
         success: false,
-        error: err.message || 'Network error delivering webhook',
+        error: err?.message || 'Network error delivering webhook',
       };
     }
   }
