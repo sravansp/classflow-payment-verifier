@@ -4,6 +4,9 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  # Turbopack's build cache records env var values. It is build-only and not
+  # published, so skip it; all other code and output is still scanned.
+  SECRETS_SCAN_OMIT_PATHS = ".next/cache,.netlify/.next/cache"
 
 [[headers]]
   for = "/*"
