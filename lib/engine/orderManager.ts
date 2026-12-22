@@ -153,7 +153,7 @@ export class OrderManager {
   }
 
   /**
-   * Student submits a 12-digit UTR reference.
+   * Student submits an 8–30 character alphanumeric UTR / UPI reference.
    * SECURITY (Req 10 & 15):
    *  - Atomically claims UTR globally to prevent duplicate verification.
    *  - Transitions to PENDING_CONFIRMATION — NEVER marks as VERIFIED.
@@ -163,9 +163,12 @@ export class OrderManager {
     rawUtr: string,
     options?: { academyId?: string; actorType?: 'STUDENT' | 'API_KEY' | 'ADMIN'; actorId?: string }
   ): Promise<{ success: boolean; order?: PaymentOrder; message: string; status?: OrderStatus }> {
-    const cleanUtr = (rawUtr || '').replace(/\D/g, '');
-    if (cleanUtr.length !== 12) {
-      return { success: false, message: 'Invalid UTR format. Must be exactly 12 numeric digits.' };
+    const cleanUtr = (rawUtr || '').replace(/\s+/g, '').toUpperCase();
+    if (!/^[A-Z0-9]{8,30}$/.test(cleanUtr) || /^(.)\1+$/.test(cleanUtr)) {
+      return {
+        success: false,
+        message: 'Invalid UTR format. Enter 8 to 30 letters and digits with no symbols.',
+      };
     }
 
     const order = options?.academyId

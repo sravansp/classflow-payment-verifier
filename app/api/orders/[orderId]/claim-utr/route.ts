@@ -32,7 +32,7 @@ export async function POST(
     const utr = body?.utr;
     if (!utr || typeof utr !== 'string') {
       return NextResponse.json(
-        { success: false, error: 'A valid 12-digit UPI reference (UTR) is required.' },
+        { success: false, error: 'A valid UTR / UPI reference (8 to 30 letters and digits) is required.' },
         { status: 400 }
       );
     }
