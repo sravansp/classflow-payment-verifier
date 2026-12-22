@@ -167,38 +167,6 @@ export default function TestConsole() {
     setShowKeyModal(false);
   };
 
-  // Connect to SSE Stream (authenticates via ?api_key= query param)
-  useEffect(() => {
-    const sseUrl = apiKey ? `/api/events?api_key=${encodeURIComponent(apiKey)}` : '/api/events';
-    const eventSource = new EventSource(sseUrl);
-    
-    eventSource.addEventListener('order_created', (e) => {
-      const data = JSON.parse(e.data);
-      addLog(`Created order ${data.order.id} for ₹${data.order.expectedAmount}`, 'order');
-    });
-
-    eventSource.addEventListener('payment_claimed', (e) => {
-      const data = JSON.parse(e.data);
-      setActiveOrder((prev) => (prev && prev.id === data.order.id ? data.order : prev));
-      addLog(`UTR claimed on order ${data.order.id} — awaiting bank confirmation`, 'claimed');
-    });
-
-    eventSource.addEventListener('payment_verified', (e) => {
-      const data = JSON.parse(e.data);
-      setActiveOrder((prev) => (prev && prev.id === data.order.id ? data.order : prev));
-      addLog(`Verified order ${data.order.id} via ${data.alert.bank} (UTR: ${data.alert.utr})`, 'verified');
-    });
-
-    eventSource.addEventListener('log', (e) => {
-      const data = JSON.parse(e.data);
-      addLog(data.message, data.type);
-    });
-
-    return () => {
-      eventSource.close();
-    };
-  }, [apiKey]);
-
   const addLog = (message: string, type: string = 'info') => {
     const time = new Date().toLocaleTimeString();
     setLogs((prev) => [{ id: Math.random().toString(36).slice(2), time, message, type }, ...prev.slice(0, 40)]);
@@ -247,24 +215,33 @@ export default function TestConsole() {
   };
 
   const handleTestImap = async () => {
+    if (!apiKey.trim()) {
+      setShowKeyModal(true);
+      setImapStatus('Please set an academy API key (cf_live_...) or Supabase user JWT first.');
+      return;
+    }
+    if (!selectedAcademyId) {
+      setImapStatus(authError || 'No authorized academy resolved yet.');
+      return;
+    }
+
     setIsTestingImap(true);
     setImapStatus('Connecting to Gmail TLS IMAP (Port 993)...');
     try {
-      // SECURITY (Phase 3): credentials live only in server env vars — the
-      // browser never sends (or sees) the mailbox address or app password.
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-
-      const res = await fetch('/api/imap/test-connection', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({}),
-      });
+      const res = await fetch(
+        `/api/academies/${encodeURIComponent(selectedAcademyId)}/config/test-imap`,
+        {
+          method: 'POST',
+          headers: buildAuthHeaders(),
+          body: JSON.stringify({}),
+        }
+      );
       const data = await res.json();
       if (data.success) {
-        setImapStatus(`Connected to server-configured mailbox! (${data.mailboxCount} emails in INBOX)`);
+        setImapStatus(`Connected to academy mailbox! (${data.mailboxCount ?? 0} emails in INBOX)`);
+        addLog('Gmail IMAP connection test succeeded.', 'info');
       } else {
-        setImapStatus(`Failed: ${data.message} ${data.error ? `(${data.error})` : ''}`);
+        setImapStatus(`Failed: ${data.message || data.error || 'Connection error'} ${data.error && data.message ? `(${data.error})` : ''}`);
       }
     } catch (err: any) {
       setImapStatus(`Error: ${err.message}`);
