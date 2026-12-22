@@ -7,7 +7,7 @@ Thank you for your interest in contributing to **UPIlerify**! We are building an
 ## 🛠️ Local Development Workflow
 
 ### 1. Prerequisites
-- **Node.js**: v18.17+ or v20+ / v22+
+- **Node.js**: v22+
 - **Package Manager**: `npm` (or `pnpm` / `yarn`)
 - **Git**
 
