@@ -1,6 +1,6 @@
 # ClassFlow Payment Verifier
 
-Multi-tenant UPI payment verification microservice for **ClassFlow** (Flutter + Supabase), hosted on **Vercel** serverless functions.
+Multi-tenant UPI payment verification microservice for **ClassFlow** (Flutter + Supabase), hosted on **Netlify** (or any Next.js serverless host).
 
 > **Attribution & License:** Customized from [UPILerify](https://github.com/harshavarma02/UPILerify) by **Sri Harsha and UPIlerify Contributors**. The original **MIT License** is preserved verbatim in [LICENSE](./LICENSE).
 
@@ -62,11 +62,16 @@ Copy `.env.example` to `.env.local` and configure the same secrets in **Vercel P
 3. Issue a per-academy hashed API key (returned once):
    `POST /api/academies/{academyId}/api-keys`
 
-### 4. Scheduled Sync on Vercel
+### 4. Scheduled Sync on Netlify
 
-- `vercel.json` ships with a daily cron (`0 0 * * *`) so deployments succeed on both **Vercel Hobby** and **Pro**.
-- **Vercel Pro:** update `schedule` in `vercel.json` to `* * * * *` (every minute) or `*/2 * * * *`.
-- **Vercel Hobby:** keep `vercel.json` daily and trigger `POST https://<your-app>.vercel.app/api/cron/sync-payments` with `Authorization: Bearer <CRON_SECRET>` every 1–5 minutes from Supabase `pg_cron` + `pg_net` or an external scheduler.
+Netlify does not run `vercel.json` crons. Trigger the sync endpoint every 1–5 minutes using **Supabase `pg_cron` + `pg_net`** or an external scheduler:
+
+```http
+POST https://<your-site>.netlify.app/api/cron/sync-payments
+Authorization: Bearer <CRON_SECRET>
+```
+
+On **Netlify Free** (~10s function timeout), keep `IMAP_SYNC_MAX_ACADEMIES_PER_RUN=1` so each call finishes cleanly while rotating through academies via `last_synced_at`.
 
 ---
 
