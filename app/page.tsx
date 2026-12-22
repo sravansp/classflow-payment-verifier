@@ -65,20 +65,94 @@ export default function TestConsole() {
   // Live Logs & Event Stream
   const [logs, setLogs] = useState<Array<{ id: string; time: string; message: string; type: string }>>([]);
 
-  // API Key Configuration State & Persistence
+  // API Key / User JWT Configuration State & Persistence
   const [apiKey, setApiKey] = useState('');
   const [tempKey, setTempKey] = useState('');
   const [showKeyModal, setShowKeyModal] = useState(false);
+  const [authorizedAcademies, setAuthorizedAcademies] = useState<
+    Array<{ academyId: string; merchantName: string; role: string }>
+  >([]);
+  const [selectedAcademyId, setSelectedAcademyId] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isLoadingAcademies, setIsLoadingAcademies] = useState(false);
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('upilerify_api_key') || process.env.NEXT_PUBLIC_UPILERIFY_API_KEY || '';
-      setApiKey(stored);
-      setTempKey(stored);
+  const loadAuthorizedAcademies = React.useCallback(async (token: string) => {
+    const trimmed = token.trim();
+    if (!trimmed) {
+      setAuthorizedAcademies([]);
+      setSelectedAcademyId('');
+      setAuthError(null);
+      return;
+    }
+
+    setIsLoadingAcademies(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/me/academies', {
+        headers: { Authorization: `Bearer ${trimmed}` },
+      });
+      const data = await res.json();
+      if (!data.success) {
+        setAuthorizedAcademies([]);
+        setSelectedAcademyId('');
+        setAuthError(data.error || 'Failed to verify credentials.');
+        return;
+      }
+
+      const list: Array<{ academyId: string; merchantName: string; role: string }> =
+        Array.isArray(data.academies) ? data.academies : [];
+      setAuthorizedAcademies(list);
+
+      if (list.length === 0) {
+        setSelectedAcademyId('');
+        setAuthError(data.error || 'No authorized academies found for this account.');
+        return;
+      }
+
+      const storedAcademy =
+        typeof window !== 'undefined' ? localStorage.getItem('classflow_academy_id') || '' : '';
+      const validStored = list.find((a) => a.academyId === storedAcademy);
+      const nextAcademyId = validStored ? validStored.academyId : list[0].academyId;
+      setSelectedAcademyId(nextAcademyId);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('classflow_academy_id', nextAcademyId);
+      }
+    } catch (err: any) {
+      setAuthError(err?.message || 'Network error verifying credentials.');
+    } finally {
+      setIsLoadingAcademies(false);
     }
   }, []);
 
-  const saveApiKey = (newKey: string) => {
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const stored =
+        localStorage.getItem('upilerify_api_key') ||
+        process.env.NEXT_PUBLIC_UPILERIFY_API_KEY ||
+        '';
+      setApiKey(stored);
+      setTempKey(stored);
+      if (stored) {
+        void loadAuthorizedAcademies(stored);
+      }
+    }
+  }, [loadAuthorizedAcademies]);
+
+  const buildAuthHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const trimmed = apiKey.trim();
+    if (trimmed) {
+      headers['Authorization'] = `Bearer ${trimmed}`;
+      // User JWTs require x-academy-id verified against payment_academy_admins.
+      // Per-academy cf_live_ API keys already resolve academy_id server-side.
+      if (!trimmed.startsWith('cf_live_') && selectedAcademyId) {
+        headers['x-academy-id'] = selectedAcademyId;
+      }
+    }
+    return headers;
+  };
+
+  const saveApiKey = async (newKey: string) => {
     const trimmed = newKey.trim();
     setApiKey(trimmed);
     if (typeof window !== 'undefined') {
@@ -86,8 +160,10 @@ export default function TestConsole() {
         localStorage.setItem('upilerify_api_key', trimmed);
       } else {
         localStorage.removeItem('upilerify_api_key');
+        localStorage.removeItem('classflow_academy_id');
       }
     }
+    await loadAuthorizedAcademies(trimmed);
     setShowKeyModal(false);
   };
 
@@ -132,12 +208,21 @@ export default function TestConsole() {
     if (e) e.preventDefault();
     setIsCreatingOrder(true);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+      const trimmed = apiKey.trim();
+      if (!trimmed) {
+        setShowKeyModal(true);
+        alert('Please configure an academy API key (cf_live_...) or Supabase user JWT first.');
+        return;
+      }
+      if (!trimmed.startsWith('cf_live_') && !selectedAcademyId) {
+        setShowKeyModal(true);
+        alert(authError || 'No authorized academy selected for this user JWT.');
+        return;
+      }
 
       const res = await fetch('/api/orders/create', {
         method: 'POST',
-        headers,
+        headers: buildAuthHeaders(),
         body: JSON.stringify({
           amount: parseFloat(amount),
           merchantUpiId: merchantUpi,
@@ -192,12 +277,9 @@ export default function TestConsole() {
     e.preventDefault();
     if (!activeOrder) return;
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-
       const res = await fetch('/api/verify-utr', {
         method: 'POST',
-        headers,
+        headers: buildAuthHeaders(),
         body: JSON.stringify({
           orderId: activeOrder.id,
           utr: manualUtr,
@@ -718,17 +800,47 @@ export default function TestConsole() {
                 </button>
               </div>
 
-              <div className="space-y-2 text-xs">
+              <div className="space-y-3 text-xs">
                 <p className="text-slate-600 leading-relaxed">
-                  Enter your <code className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-slate-800 font-bold">UPILERIFY_API_KEY</code> from your <code className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-slate-800">.env.local</code> to authenticate requests from this test console.
+                  Paste either an academy API key (<code className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-slate-800 font-bold">cf_live_...</code>) or a Supabase user JWT whose user belongs to <code className="px-1.5 py-0.5 rounded bg-slate-100 font-mono text-slate-800">payment_academy_admins</code>.
                 </p>
                 <input
                   type="password"
                   value={tempKey}
                   onChange={(e) => setTempKey(e.target.value)}
-                  placeholder="Paste your 32+ char UPILERIFY_API_KEY"
+                  placeholder="cf_live_... or Supabase user JWT"
                   className="w-full px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-[#0A0F1D] focus:outline-hidden focus:bg-white focus:border-[#0066FF] transition-all"
                 />
+                {isLoadingAcademies && (
+                  <p className="text-[11px] text-slate-500">Resolving authorized academies...</p>
+                )}
+                {authError && (
+                  <p className="text-[11px] text-rose-600 font-medium">{authError}</p>
+                )}
+                {authorizedAcademies.length > 0 && (
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-slate-600">
+                      Authorized Academy (sent as <code className="font-mono">x-academy-id</code> for JWTs)
+                    </label>
+                    <select
+                      value={selectedAcademyId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSelectedAcademyId(val);
+                        if (typeof window !== 'undefined') {
+                          localStorage.setItem('classflow_academy_id', val);
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-mono text-[#0A0F1D]"
+                    >
+                      {authorizedAcademies.map((a) => (
+                        <option key={a.academyId} value={a.academyId}>
+                          {a.merchantName} ({a.role})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center justify-between pt-2">
